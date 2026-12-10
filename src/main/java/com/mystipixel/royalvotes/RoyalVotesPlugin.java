@@ -257,9 +257,14 @@ public final class RoyalVotesPlugin extends JavaPlugin implements Listener {
             }
         }
 
+        VoteServer.Limits limits = new VoteServer.Limits(
+                config.getInt("max-connections", VoteServer.Limits.DEFAULT.workers()),
+                config.getInt("max-connections-per-ip", VoteServer.Limits.DEFAULT.maxPerAddress()),
+                config.getInt("connection-timeout-ms", VoteServer.Limits.DEFAULT.deadlineMillis()));
+
         server = new VoteServer(getLogger(), host, port, keys == null ? null : keys.getPrivate(),
                 service -> tokens.getOrDefault(service, tokens.get("default")),
-                this::onVoteFromNetwork, debug());
+                this::onVoteFromNetwork, debug(), limits);
         try {
             server.start();
             listenerState = ListenerState.LISTENING;
