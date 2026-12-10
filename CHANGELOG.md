@@ -1,3 +1,13 @@
+## 2026.50.0 - 2026-12-10
+
+### Fixes
+- save the emptied vote queue before paying it out (#15) (`65bff51`)
+- make vote placeholders safe to resolve off the main thread (`a14115f`)
+- save data.yml on a short timer and build the YAML off the main thread (`ad0a7bb`)
+
+### Other
+- Harden the vote listener (#14) (`c3ef944`)
+
 ## 2026.41.2 - 2026-10-11
 
 ### Fixes
