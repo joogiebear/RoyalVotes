@@ -17,13 +17,38 @@ settings:
 # your host, and is what you enter on each vote site along with your server IP.
 listener:
   enabled: true
+  # 0.0.0.0 accepts connections on every interface, which vote sites need. If votes
+  # only ever come from this machine (a proxy, a test), use 127.0.0.1 instead; if
+  # they come from the internet, consider allowing only the port and nothing else
+  # through your firewall, and close the port entirely when you are not using it.
   host: 0.0.0.0
   port: 8192
+  # Limits that keep idle or deliberately slow connections from blocking real votes.
+  # Vote sites send the whole vote at once, so the defaults never get in their way.
+  #   max-connections: connections handled at once. Past this, a new connection is
+  #     closed straight away rather than waiting.
+  #   max-connections-per-ip: connections one address may hold open at once
+  #     (0 = no limit). Set 0 if the server is behind a tunnel or TCP proxy
+  #     (playit.gg, ngrok, Docker NAT), since every connection then comes from
+  #     one address.
+  #   connection-timeout-ms: time a connection gets, in total, to send its vote.
+  max-connections: 16
+  max-connections-per-ip: 6
+  connection-timeout-ms: 5000
+  # A vote with the same site, player and timestamp as one already received
+  # within the window (in minutes, default 2880 = 48 hours) is ignored. Stops a
+  # captured v1 vote being sent again for another reward, and a site that resends
+  # a vote from paying it twice. Votes with no timestamp (blank or 0) are never
+  # treated as repeats. 0 turns it off.
+  replay-window-minutes: 2880
   # The original Votifier protocol, which most vote sites still use. The key to
   # paste into the site is plugins/RoyalVotes/rsa/public.key (created on first run).
   v1-enabled: true
   # Tokens for the newer v2 protocol. "default" is generated on first run and
-  # works for every site; add a line per site only if you want separate tokens:
+  # works for every site. Giving each site its own token is safer: a site that
+  # leaks its token can then only fake votes from that site, and you can change
+  # that one token without touching the others. The key is the service name the
+  # site sends (turn on debug and vote once to see it):
   #   PlanetMinecraft.com: "some-other-token"
   tokens:
     default: ""
@@ -179,6 +204,8 @@ messages:
       usage: "&cUsage: /%label% fakevote <player> [service]"
       sent: "&aSent a test vote for &f%player%&a via &f%service%&a."
       sent-queued: "&aSent a test vote for &f%player%&a via &f%service%&a. &7They are offline, so it is queued."
+      queue-full: "&cTest vote for &f%player%&c via &f%service%&c was dropped: they already have &f%max%&c votes queued (offline.max-per-player)."
+      invalid-username: "&cTest vote ignored: &f%player%&c is not a valid player name."
     stats:
       usage: "&cUsage: /%label% stats <player>"
       none: "&f%player% &7has no delivered votes. Queued: &f%queued%"

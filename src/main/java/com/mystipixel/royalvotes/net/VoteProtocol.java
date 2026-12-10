@@ -87,7 +87,7 @@ public final class VoteProtocol {
     private static Vote readV1(byte[] head, InputStream in, PrivateKey rsaKey)
             throws IOException, VoteException {
         if (rsaKey == null) {
-            throw new VoteException("v1 (RSA) vote refused: protocol.v1-enabled is false");
+            throw new VoteException("v1 (RSA) vote refused: listener.v1-enabled is false");
         }
         byte[] block = new byte[V1_BLOCK];
         System.arraycopy(head, 0, block, 0, head.length);
