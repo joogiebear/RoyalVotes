@@ -3,7 +3,12 @@ package com.mystipixel.royalvotes.net;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -13,6 +18,7 @@ import java.security.PublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
+import java.util.Set;
 
 /**
  * The v1 key pair in {@code rsa/public.key} and {@code rsa/private.key}, with the same names and encoding
@@ -30,6 +36,7 @@ public final class RsaKeys {
             KeyFactory factory = KeyFactory.getInstance("RSA");
             PublicKey publicKey = factory.generatePublic(new X509EncodedKeySpec(decode(publicFile)));
             PrivateKey privateKey = factory.generatePrivate(new PKCS8EncodedKeySpec(decode(privateFile)));
+            restrictToOwner(privateFile.toPath());
             return new KeyPair(publicKey, privateKey);
         }
 
@@ -41,7 +48,7 @@ public final class RsaKeys {
         generator.initialize(2048);
         KeyPair pair = generator.generateKeyPair();
         write(publicFile, pair.getPublic().getEncoded());
-        write(privateFile, pair.getPrivate().getEncoded());
+        writePrivate(privateFile.toPath(), pair.getPrivate().getEncoded());
         return pair;
     }
 
@@ -57,5 +64,37 @@ public final class RsaKeys {
 
     private static void write(File file, byte[] key) throws IOException {
         Files.writeString(file.toPath(), Base64.getEncoder().encodeToString(key), StandardCharsets.UTF_8);
+    }
+
+    private static final Set<PosixFilePermission> OWNER_ONLY = PosixFilePermissions.fromString("rw-------");
+
+    private static boolean posix() {
+        return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+    }
+
+    // Created 600 rather than chmodded after writing, so the key is never readable by others, even briefly.
+    private static void writePrivate(Path file, byte[] key) throws IOException {
+        byte[] text = Base64.getEncoder().encodeToString(key).getBytes(StandardCharsets.UTF_8);
+        if (!posix()) {
+            Files.write(file, text);                 // Windows: the folder's ACLs apply
+            return;
+        }
+        Files.deleteIfExists(file);
+        Files.createFile(file, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
+        Files.write(file, text, StandardOpenOption.TRUNCATE_EXISTING);
+    }
+
+    /** Tightens a private.key that an older version (or a copied rsa folder) left readable by others. */
+    static void restrictToOwner(Path file) {
+        if (!posix()) {
+            return;
+        }
+        try {
+            if (!Files.getPosixFilePermissions(file).equals(OWNER_ONLY)) {
+                Files.setPosixFilePermissions(file, OWNER_ONLY);
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException notOurs) {
+            // e.g. owned by another user on a shared host: the key still works, it just stays as it was
+        }
     }
 }
