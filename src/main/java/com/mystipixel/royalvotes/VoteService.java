@@ -187,25 +187,42 @@ public final class VoteService {
         UUID uuid = player.getUniqueId();
         QueuedBatch batch = new QueuedBatch(votes);
         inFlight.add(batch);
-        store.saveThen(() -> {
+        store.saveThen(saved -> {
             try {
-                Bukkit.getScheduler().runTask(plugin, () -> payBatch(uuid, batch));
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (saved) {
+                        payBatch(uuid, batch);
+                    } else {
+                        // data.yml still holds these votes, so paying now could pay them twice after a crash
+                        plugin.getLogger().warning("Kept " + batch.votes().size() + " queued vote(s) for "
+                                + player.getName() + " until data.yml can be saved.");
+                        putBack(batch);
+                    }
+                });
             } catch (IllegalPluginAccessException | IllegalStateException disabled) {
                 // shutting down: requeueInFlight() puts the batch back before the final save
             }
         });
     }
 
+    private void putBack(QueuedBatch batch) {
+        if (batch.claim()) {
+            inFlight.remove(batch);
+            store.requeue(batch.votes());
+            store.saveIfDirty(true);
+        }
+    }
+
     private void payBatch(UUID uuid, QueuedBatch batch) {
+        Player player = Bukkit.getPlayer(uuid);
+        if (player == null || !player.isOnline()) {
+            putBack(batch);
+            return;
+        }
         if (!batch.claim()) {
             return;
         }
         inFlight.remove(batch);
-        Player player = Bukkit.getPlayer(uuid);
-        if (player == null || !player.isOnline()) {
-            store.requeue(batch.votes());
-            return;
-        }
         long cutoff = System.currentTimeMillis() - expireMillis;
         int delivered = 0;
         for (PendingVote vote : batch.votes()) {
@@ -215,6 +232,8 @@ public final class VoteService {
             }
         }
         if (delivered > 0) {
+            // item rewards live in the player file, which the server only saves every few minutes
+            player.saveData();
             String message = plugin.message("queued-delivered", "amount", String.valueOf(delivered));
             if (!message.isEmpty()) {
                 player.sendMessage(Text.chat(message));
