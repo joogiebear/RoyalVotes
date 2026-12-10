@@ -57,6 +57,7 @@ public final class VoteServer {
     private final Consumer<Vote> onVote;
     private final boolean debug;
     private final Limits limits;
+    private final ReplayGuard replays;
     private final SecureRandom random = new SecureRandom();
     // only the acceptor adds; workers remove when they finish
     private final Map<InetAddress, Integer> perAddress = new ConcurrentHashMap<>();
@@ -67,11 +68,12 @@ public final class VoteServer {
 
     /**
      * @param rsaKey  null refuses v1 votes
+     * @param replays remembers recent votes so a replayed one is ignored; null to keep no memory
      * @param onVote  called on a worker thread; the receiver hops to the main thread itself
      */
     public VoteServer(Logger logger, String host, int port, PrivateKey rsaKey,
                       Function<String, String> tokenLookup, Consumer<Vote> onVote, boolean debug,
-                      Limits limits) {
+                      Limits limits, ReplayGuard replays) {
         this.logger = logger;
         this.host = host;
         this.port = port;
@@ -80,6 +82,7 @@ public final class VoteServer {
         this.onVote = onVote;
         this.debug = debug;
         this.limits = limits == null ? Limits.DEFAULT : limits;
+        this.replays = replays;
     }
 
     public void start() throws IOException {
@@ -199,6 +202,13 @@ public final class VoteServer {
             out.flush();
 
             Vote vote = VoteProtocol.read(in, out, challenge, rsaKey, tokenLookup);
+            if (replays != null && !replays.firstSeen(ReplayGuard.key(vote))) {
+                if (debug) {
+                    logger.warning("Ignored a duplicate vote from " + remote + " (" + vote.getServiceName()
+                            + ", " + vote.getUsername() + ", " + vote.getTimeStamp() + "): replayed or resent");
+                }
+                return;
+            }
             onVote.accept(vote);
         } catch (VoteProtocol.VoteException rejected) {
             // port scanners hit this constantly, so only log it while debugging a vote site

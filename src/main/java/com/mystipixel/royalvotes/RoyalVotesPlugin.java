@@ -6,6 +6,7 @@ import com.mystipixel.royalvotes.data.VoteStore;
 import com.mystipixel.royalvotes.hook.LibreforgeHook;
 import com.mystipixel.royalvotes.hook.StaleVoteForwarder;
 import com.mystipixel.royalvotes.hook.VotesExpansion;
+import com.mystipixel.royalvotes.net.ReplayGuard;
 import com.mystipixel.royalvotes.net.RsaKeys;
 import com.mystipixel.royalvotes.net.VoteServer;
 import com.mystipixel.royalvotes.util.Text;
@@ -48,6 +49,8 @@ public final class RoyalVotesPlugin extends JavaPlugin implements Listener {
     private VoteStore store;
     private VoteService votes;
     private VoteServer server;
+    // outlives listener restarts, so a /royalvotes reload does not reopen the replay window
+    private ReplayGuard replays;
     private VotesExpansion expansion;
     private Metrics metrics;
     private enum ListenerState { NOT_STARTED, DISABLED, LISTENING, FAILED }
@@ -261,10 +264,16 @@ public final class RoyalVotesPlugin extends JavaPlugin implements Listener {
                 config.getInt("max-connections", VoteServer.Limits.DEFAULT.workers()),
                 config.getInt("max-connections-per-ip", VoteServer.Limits.DEFAULT.maxPerAddress()),
                 config.getInt("connection-timeout-ms", VoteServer.Limits.DEFAULT.deadlineMillis()));
+        long window = Math.max(0, config.getLong("replay-window-minutes", 10)) * 60_000L;
+        if (window == 0) {
+            replays = null;
+        } else if (replays == null || replays.windowMillis() != window) {
+            replays = new ReplayGuard(window, ReplayGuard.DEFAULT_MAX_ENTRIES);
+        }
 
         server = new VoteServer(getLogger(), host, port, keys == null ? null : keys.getPrivate(),
                 service -> tokens.getOrDefault(service, tokens.get("default")),
-                this::onVoteFromNetwork, debug(), limits);
+                this::onVoteFromNetwork, debug(), limits, replays);
         try {
             server.start();
             listenerState = ListenerState.LISTENING;

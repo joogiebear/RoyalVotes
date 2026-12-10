@@ -5,6 +5,7 @@ import com.vexsoftware.votifier.model.Vote;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.Cipher;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,6 +15,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -50,9 +52,9 @@ class VoteServerTest {
         }
     }
 
-    private void start(VoteServer.Limits limits, KeyPair keys) throws IOException {
+    private void start(VoteServer.Limits limits, KeyPair keys, ReplayGuard replays) throws IOException {
         server = new VoteServer(Logger.getAnonymousLogger(), "127.0.0.1", 0,
-                keys == null ? null : keys.getPrivate(), service -> TOKEN, received::add, false, limits);
+                keys == null ? null : keys.getPrivate(), service -> TOKEN, received::add, false, limits, replays);
         server.start();
     }
 
@@ -126,7 +128,7 @@ class VoteServerTest {
 
     @Test
     void slowDripClientIsDroppedAtTheOverallDeadline() throws Exception {
-        start(new VoteServer.Limits(4, 0, 500), null);
+        start(new VoteServer.Limits(4, 0, 500), null, null);
         Socket client = connect();
         assertNotNull(greeting(client));
         long started = System.nanoTime();
@@ -150,7 +152,7 @@ class VoteServerTest {
 
     @Test
     void connectionsPastThePerAddressCapAreClosedImmediately() throws Exception {
-        start(new VoteServer.Limits(8, 2, 3000), null);
+        start(new VoteServer.Limits(8, 2, 3000), null, null);
         Socket first = connect();
         Socket second = connect();
         assertNotNull(greeting(first));
@@ -180,7 +182,7 @@ class VoteServerTest {
 
     @Test
     void saturatedPoolClosesNewConnectionsInsteadOfQueueingThem() throws Exception {
-        start(new VoteServer.Limits(2, 0, 3000), null);
+        start(new VoteServer.Limits(2, 0, 3000), null, null);
         assertNotNull(greeting(connect()));
         assertNotNull(greeting(connect()));
         long started = System.nanoTime();
@@ -197,7 +199,7 @@ class VoteServerTest {
         } catch (IOException notRoutable) {
             assumeTrue(false, "127.0.0.2 is not usable on this machine");
         }
-        start(new VoteServer.Limits(4, 2, 3000), null);
+        start(new VoteServer.Limits(4, 2, 3000), null, null);
         for (int i = 0; i < 20; i++) {
             connect();                           // idle: never sends anything
         }
@@ -210,12 +212,48 @@ class VoteServerTest {
 
     @Test
     void idleConnectionsFreeTheirWorkersAtTheDeadline() throws Exception {
-        start(new VoteServer.Limits(4, 0, 400), null);
+        start(new VoteServer.Limits(4, 0, 400), null, null);
         for (int i = 0; i < 20; i++) {
             connect();
         }
         Thread.sleep(600);                       // past the deadline every idle connection is gone
         assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Alex", 3L));
         assertNotNull(received.poll(1, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void replayedV1VoteIsIgnored() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair keys = generator.generateKeyPair();
+        start(new VoteServer.Limits(4, 0, 2000), keys, new ReplayGuard(600_000, 100));
+
+        Cipher cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, keys.getPublic());
+        byte[] packet = cipher.doFinal("VOTE\nExampleSite.com\nSteve\n1.2.3.4\n1700000000\n"
+                .getBytes(StandardCharsets.UTF_8));
+
+        for (int i = 0; i < 3; i++) {
+            try (Socket client = connect()) {
+                assertNotNull(greeting(client));
+                client.getOutputStream().write(packet);
+                client.getOutputStream().flush();
+                client.shutdownOutput();
+                client.getInputStream().readAllBytes();   // the server closes once it has handled it
+            }
+        }
+        assertNotNull(received.poll(1, TimeUnit.SECONDS));
+        assertNull(received.poll(200, TimeUnit.MILLISECONDS), "a replayed v1 vote was counted twice");
+    }
+
+    @Test
+    void sameV2VoteResentOnANewChallengeCountsOnce() throws Exception {
+        start(new VoteServer.Limits(4, 0, 2000), null, new ReplayGuard(600_000, 100));
+        assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Steve", 1700000000000L));
+        assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Steve", 1700000000000L));
+        assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Steve", 1700000000001L));
+        assertNotNull(received.poll(1, TimeUnit.SECONDS));
+        assertNotNull(received.poll(1, TimeUnit.SECONDS));
+        assertNull(received.poll(200, TimeUnit.MILLISECONDS));
     }
 }

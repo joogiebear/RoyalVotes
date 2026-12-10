@@ -33,6 +33,10 @@ listener:
   max-connections: 16
   max-connections-per-ip: 2
   connection-timeout-ms: 5000
+  # A vote with the same site, player and timestamp as one received within this
+  # many minutes is ignored. Stops a captured v1 vote being sent again for another
+  # reward, and a site that resends a vote from paying it twice. 0 turns it off.
+  replay-window-minutes: 10
   # The original Votifier protocol, which most vote sites still use. The key to
   # paste into the site is plugins/RoyalVotes/rsa/public.key (created on first run).
   v1-enabled: true
