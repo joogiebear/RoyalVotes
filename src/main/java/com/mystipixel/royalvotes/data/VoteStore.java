@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 
 /**
@@ -196,6 +197,16 @@ public final class VoteStore {
         return votes;
     }
 
+    /** Put drained votes back, for a batch that could not be paid. Ignores the per-player cap. */
+    public void requeue(List<PendingVote> votes) {
+        for (PendingVote vote : votes) {
+            pending.computeIfAbsent(vote.username().toLowerCase(Locale.ROOT), name -> new ArrayList<>()).add(vote);
+        }
+        if (!votes.isEmpty()) {
+            markDirty();
+        }
+    }
+
     public int pendingCount(String username) {
         List<PendingVote> votes = pending.get(username.toLowerCase(Locale.ROOT));
         return votes == null ? 0 : votes.size();
@@ -250,6 +261,25 @@ public final class VoteStore {
             }
         }
         write(serialise(snapshot), sequence);
+    }
+
+    /**
+     * Save now, and run {@code afterWrite} on the writer thread once the write is done, with true when
+     * the file on disk holds this state. Used before paying queued votes, so a crash after the payout
+     * cannot bring the queue back and pay it twice. When the writer is already shut down this writes
+     * here and runs {@code afterWrite} straight away.
+     */
+    public void saveThen(Consumer<Boolean> afterWrite) {
+        dirty = false;
+        Snapshot snapshot = snapshot();
+        long sequence = ++saveSequence;
+        try {
+            writer.execute(() -> afterWrite.accept(write(serialise(snapshot), sequence)));
+            return;
+        } catch (RejectedExecutionException closed) {
+            // fall through
+        }
+        afterWrite.accept(write(serialise(snapshot), sequence));
     }
 
     /** Finish queued writes, then write whatever is still dirty on this thread. Call on disable. */
@@ -309,11 +339,12 @@ public final class VoteStore {
         return yaml.saveToString();
     }
 
-    private void write(String serialised, long sequence) {
+    // true when the file now holds this snapshot or a newer one
+    private boolean write(String serialised, long sequence) {
         synchronized (writeLock) {
             // the shutdown write can race a queued one; never let an older snapshot replace a newer one
             if (sequence <= writtenSequence) {
-                return;
+                return true;
             }
             writtenSequence = sequence;
             try {
@@ -328,9 +359,11 @@ public final class VoteStore {
                 } catch (AtomicMoveNotSupportedException unsupported) {
                     Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
+                return true;
             } catch (IOException failed) {
                 plugin.getLogger().log(Level.SEVERE, "Could not save data.yml. Vote totals since the"
                         + " last successful save will be lost on restart", failed);
+                return false;
             }
         }
     }
