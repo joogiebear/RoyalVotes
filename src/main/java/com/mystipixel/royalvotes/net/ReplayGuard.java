@@ -46,6 +46,18 @@ public final class ReplayGuard {
                 + vote.getTimeStamp();
     }
 
+    /**
+     * True unless this vote was already seen within the window. A vote with no timestamp (blank or "0",
+     * which some sites send) has nothing to tell two real votes apart, so it is never treated as a repeat.
+     */
+    public boolean firstSeen(Vote vote) {
+        String timestamp = vote.getTimeStamp() == null ? "" : vote.getTimeStamp().trim();
+        if (timestamp.isEmpty() || timestamp.equals("0")) {
+            return true;
+        }
+        return firstSeen(key(vote));
+    }
+
     /** True the first time a key is seen within the window; false for a repeat. */
     public synchronized boolean firstSeen(String key) {
         long now = clock.getAsLong();

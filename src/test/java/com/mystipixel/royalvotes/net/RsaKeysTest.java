@@ -7,6 +7,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -23,6 +24,16 @@ class RsaKeysTest {
         RsaKeys.loadOrCreate(dir.resolve("rsa").toFile());
         assertEquals("rw-------",
                 PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve("rsa/private.key"))));
+    }
+
+    @Test
+    void creatingTheKeysLeavesNoTempFileBehind(@TempDir Path dir) throws Exception {
+        Path rsa = dir.resolve("rsa");
+        RsaKeys.loadOrCreate(rsa.toFile());
+        try (var files = Files.list(rsa)) {
+            assertEquals(List.of("private.key", "public.key"),
+                    files.map(file -> file.getFileName().toString()).sorted().toList());
+        }
     }
 
     @Test

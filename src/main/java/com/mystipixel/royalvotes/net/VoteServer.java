@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -40,7 +41,7 @@ public final class VoteServer {
      * @param deadlineMillis   time from accept to a fully read vote before the connection is dropped
      */
     public record Limits(int workers, int maxPerAddress, int deadlineMillis) {
-        public static final Limits DEFAULT = new Limits(16, 2, 5000);
+        public static final Limits DEFAULT = new Limits(16, 6, 5000);
 
         public Limits {
             workers = Math.max(1, workers);
@@ -61,6 +62,9 @@ public final class VoteServer {
     private final SecureRandom random = new SecureRandom();
     // only the acceptor adds; workers remove when they finish
     private final Map<InetAddress, Integer> perAddress = new ConcurrentHashMap<>();
+    // connections a worker is handling, so stop() can close them instead of leaving workers blocked in read
+    private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+    private long lastAcceptWarning;
 
     private ServerSocket socket;
     private ThreadPoolExecutor workers;
@@ -117,6 +121,10 @@ public final class VoteServer {
         if (workers != null) {
             workers.shutdownNow();
         }
+        for (Socket client : open) {
+            closeQuietly(client);                // a worker blocked in read() ignores the interrupt
+        }
+        open.clear();
     }
 
     public boolean isRunning() {
@@ -133,37 +141,67 @@ public final class VoteServer {
             Socket client;
             try {
                 client = socket.accept();
-            } catch (IOException closed) {
-                if (running) {
-                    logger.log(Level.WARNING, "Vote listener stopped accepting connections", closed);
+            } catch (IOException failed) {
+                if (!running || socket.isClosed()) {
+                    return;
                 }
-                return;
+                // e.g. too many open files: transient, so keep listening rather than stop taking votes
+                long now = System.nanoTime();
+                if (lastAcceptWarning == 0 || now - lastAcceptWarning >= TimeUnit.SECONDS.toNanos(30)) {
+                    lastAcceptWarning = now;
+                    logger.log(Level.WARNING, "Vote listener could not accept a connection, retrying", failed);
+                }
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                continue;
             }
+            dispatch(client);
+        }
+    }
+
+    private void dispatch(Socket client) {
+        InetAddress address = client.getInetAddress();
+        boolean claimed = false;
+        try {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(limits.deadlineMillis());
-            InetAddress address = client.getInetAddress();
             if (!claim(address)) {
                 if (debug) {
                     logger.warning("Closed a connection from " + address.getHostAddress() + ": it already has "
                             + limits.maxPerAddress() + " open");
                 }
                 closeQuietly(client);
-                continue;
+                return;
             }
-            try {
-                workers.execute(() -> {
-                    try {
-                        handle(client, deadline);
-                    } finally {
-                        release(address);
-                    }
-                });
-            } catch (RejectedExecutionException saturated) {
-                release(address);
-                closeQuietly(client);
-                if (debug) {
-                    logger.warning("Closed a connection from " + address.getHostAddress() + ": all "
-                            + limits.workers() + " workers are busy");
+            claimed = true;
+            open.add(client);
+            workers.execute(() -> {
+                try {
+                    handle(client, deadline);
+                } finally {
+                    open.remove(client);
+                    release(address);
                 }
+            });
+        } catch (RejectedExecutionException saturated) {
+            open.remove(client);
+            release(address);
+            closeQuietly(client);
+            if (debug && running) {
+                logger.warning("Closed a connection from " + address.getHostAddress() + ": all "
+                        + limits.workers() + " workers are busy");
+            }
+        } catch (Throwable unexpected) {
+            open.remove(client);
+            if (claimed) {
+                release(address);
+            }
+            closeQuietly(client);
+            if (running) {
+                logger.log(Level.WARNING, "Unexpected error taking a vote connection", unexpected);
             }
         }
     }
@@ -202,7 +240,7 @@ public final class VoteServer {
             out.flush();
 
             Vote vote = VoteProtocol.read(in, out, challenge, rsaKey, tokenLookup);
-            if (replays != null && !replays.firstSeen(ReplayGuard.key(vote))) {
+            if (replays != null && !replays.firstSeen(vote)) {
                 if (debug) {
                     logger.warning("Ignored a duplicate vote from " + remote + " (" + vote.getServiceName()
                             + ", " + vote.getUsername() + ", " + vote.getTimeStamp() + "): replayed or resent");

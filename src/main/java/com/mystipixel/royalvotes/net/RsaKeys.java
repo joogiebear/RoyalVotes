@@ -3,9 +3,11 @@ package com.mystipixel.royalvotes.net;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -72,16 +74,25 @@ public final class RsaKeys {
         return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
     }
 
-    // Created 600 rather than chmodded after writing, so the key is never readable by others, even briefly.
+    // Written to a temp file created 600 in the same folder, then moved into place, so the key is never
+    // readable by others, even briefly, and a crash mid-write never leaves a truncated private.key.
     private static void writePrivate(Path file, byte[] key) throws IOException {
         byte[] text = Base64.getEncoder().encodeToString(key).getBytes(StandardCharsets.UTF_8);
-        if (!posix()) {
-            Files.write(file, text);                 // Windows: the folder's ACLs apply
-            return;
+        Path folder = file.toAbsolutePath().getParent();
+        Path temp = posix()
+                ? Files.createTempFile(folder, "private.key.", ".tmp",
+                        PosixFilePermissions.asFileAttribute(OWNER_ONLY))
+                : Files.createTempFile(folder, "private.key.", ".tmp");    // Windows: the folder's ACLs apply
+        try {
+            Files.write(temp, text, StandardOpenOption.TRUNCATE_EXISTING);
+            try {
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException notAtomic) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
         }
-        Files.deleteIfExists(file);
-        Files.createFile(file, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
-        Files.write(file, text, StandardOpenOption.TRUNCATE_EXISTING);
     }
 
     /** Tightens a private.key that an older version (or a copied rsa folder) left readable by others. */

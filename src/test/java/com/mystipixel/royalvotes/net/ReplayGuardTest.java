@@ -55,6 +55,19 @@ class ReplayGuardTest {
     }
 
     @Test
+    void votesWithoutATimestampAreNeverTreatedAsRepeats() {
+        ReplayGuard guard = new ReplayGuard(10_000, 100, now::get);
+        for (String timestamp : new String[] {"", " ", "0"}) {
+            Vote vote = new Vote("Site", "Steve", "1.2.3.4", timestamp);
+            assertTrue(guard.firstSeen(vote));
+            assertTrue(guard.firstSeen(vote), "timestamp '" + timestamp + "' was treated as a repeat");
+        }
+        Vote stamped = new Vote("Site", "Steve", "1.2.3.4", "100");
+        assertTrue(guard.firstSeen(stamped));
+        assertFalse(guard.firstSeen(stamped));
+    }
+
+    @Test
     void keyIgnoresUsernameCaseButNotTimestampOrService() {
         String key = ReplayGuard.key(new Vote("Site", "Steve", "1.2.3.4", "100"));
         assertEquals(key, ReplayGuard.key(new Vote("Site", "steve", "5.6.7.8", "100")));

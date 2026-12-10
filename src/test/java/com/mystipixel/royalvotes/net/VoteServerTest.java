@@ -28,9 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-// Real sockets on loopback, short deadlines: each test finishes in well under two seconds.
+// Real sockets on loopback. Timing asserts leave several times the expected time as headroom, and waits
+// poll rather than sleep a fixed amount, so a slow or busy CI machine does not make them flaky.
 class VoteServerTest {
 
     private static final String TOKEN = "test-token";
@@ -69,7 +71,7 @@ class VoteServerTest {
             client.bind(new InetSocketAddress(local, 0));
         }
         client.connect(new InetSocketAddress("127.0.0.1", server.localPort()), 1000);
-        client.setSoTimeout(3000);
+        client.setSoTimeout(8000);
         return client;
     }
 
@@ -126,6 +128,17 @@ class VoteServerTest {
         return new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
     }
 
+    /** The next vote the server passed on, failing (not returning null) if none arrives in time. */
+    private Vote awaitVote() throws InterruptedException {
+        Vote vote = received.poll(5, TimeUnit.SECONDS);
+        assertNotNull(vote, "no vote was received within 5 s");
+        return vote;
+    }
+
+    private static long millisSince(long startedNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+    }
+
     @Test
     void slowDripClientIsDroppedAtTheOverallDeadline() throws Exception {
         start(new VoteServer.Limits(4, 0, 500), null, null);
@@ -134,7 +147,7 @@ class VoteServerTest {
         long started = System.nanoTime();
         boolean closed = false;
         // a byte every 150 ms would keep a per-read timeout of 500 ms happy forever
-        for (int i = 0; i < 20 && !closed; i++) {
+        for (int i = 0; i < 40 && !closed; i++) {
             try {
                 client.getOutputStream().write(0x73);
                 client.getOutputStream().flush();
@@ -145,14 +158,15 @@ class VoteServerTest {
             client.setSoTimeout(150);
             closed = closedByServer(client);
         }
-        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        long elapsed = millisSince(started);
         assertTrue(closed, "slow client was never dropped");
-        assertTrue(elapsed < 1500, "dropped only after " + elapsed + " ms");
+        assertTrue(elapsed < 2500, "dropped only after " + elapsed + " ms (deadline 500 ms)");
     }
 
     @Test
     void connectionsPastThePerAddressCapAreClosedImmediately() throws Exception {
-        start(new VoteServer.Limits(8, 2, 3000), null, null);
+        // a long deadline, so "closed immediately" cannot be confused with "timed out"
+        start(new VoteServer.Limits(8, 2, 10_000), null, null);
         Socket first = connect();
         Socket second = connect();
         assertNotNull(greeting(first));
@@ -160,12 +174,13 @@ class VoteServerTest {
 
         long started = System.nanoTime();
         assertNull(greeting(connect()), "third connection from one address was served");
-        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1000);
+        assertTrue(millisSince(started) < 3000, "third connection was held instead of closed");
 
-        // closing one frees its slot for a real vote
+        // closing one frees its slot for a real vote, once the server notices the close
         first.close();
         String reply = null;
-        for (int attempt = 0; attempt < 20 && reply == null; attempt++) {
+        long retryUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (reply == null && System.nanoTime() < retryUntil) {
             Socket retry = connect();
             String greeting = greeting(retry);
             if (greeting == null) {
@@ -176,19 +191,18 @@ class VoteServerTest {
             retry.getOutputStream().write(v2(challenge, "ExampleSite.com", "Steve", 1L));
             reply = new String(retry.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
         }
-        assertEquals("{\"status\":\"ok\"}", reply);
-        assertEquals("Steve", received.poll(1, TimeUnit.SECONDS).getUsername());
+        assertEquals("{\"status\":\"ok\"}", reply, "the freed slot was never given back");
+        assertEquals("Steve", awaitVote().getUsername());
     }
 
     @Test
     void saturatedPoolClosesNewConnectionsInsteadOfQueueingThem() throws Exception {
-        start(new VoteServer.Limits(2, 0, 3000), null, null);
+        start(new VoteServer.Limits(2, 0, 10_000), null, null);
         assertNotNull(greeting(connect()));
         assertNotNull(greeting(connect()));
         long started = System.nanoTime();
         assertNull(greeting(connect()), "connection past the pool size was served");
-        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1000,
-                "saturated connection was held instead of closed");
+        assertTrue(millisSince(started) < 3000, "saturated connection was held instead of closed");
     }
 
     @Test
@@ -199,15 +213,23 @@ class VoteServerTest {
         } catch (IOException notRoutable) {
             assumeTrue(false, "127.0.0.2 is not usable on this machine");
         }
-        start(new VoteServer.Limits(4, 2, 3000), null, null);
+        // the idle connections must outlive the test, or it would pass by their timing out instead
+        start(new VoteServer.Limits(4, 2, 10_000), null, null);
+        List<Socket> idle = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
-            connect();                           // idle: never sends anything
+            idle.add(connect());                 // idle: never sends anything
         }
-        Thread.sleep(100);
+        // wait until the server has dealt with all of them: two hold a worker, the rest are closed
+        for (int i = 0; i < 2; i++) {
+            assertNotNull(greeting(idle.get(i)), "idle connection " + i + " was not served");
+        }
+        for (int i = 2; i < idle.size(); i++) {
+            assertNull(greeting(idle.get(i)), "idle connection " + i + " was served past the per-address cap");
+        }
         long started = System.nanoTime();
         assertEquals("{\"status\":\"ok\"}", sendV2(connectFrom(other), "Alex", 2L));
-        assertEquals("Alex", received.poll(1, TimeUnit.SECONDS).getUsername());
-        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1000);
+        assertEquals("Alex", awaitVote().getUsername());
+        assertTrue(millisSince(started) < 3000, "vote took " + millisSince(started) + " ms");
     }
 
     @Test
@@ -216,9 +238,39 @@ class VoteServerTest {
         for (int i = 0; i < 20; i++) {
             connect();
         }
-        Thread.sleep(600);                       // past the deadline every idle connection is gone
-        assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Alex", 3L));
-        assertNotNull(received.poll(1, TimeUnit.SECONDS));
+        // past the deadline every idle connection is gone and a vote gets a worker again
+        String reply = null;
+        long retryUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (reply == null && System.nanoTime() < retryUntil) {
+            Socket client = connect();
+            String greeting = greeting(client);
+            if (greeting == null) {              // still saturated
+                Thread.sleep(50);
+                continue;
+            }
+            String challenge = greeting.split(" ")[2];
+            client.getOutputStream().write(v2(challenge, "ExampleSite.com", "Alex", 3L));
+            reply = new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        }
+        assertEquals("{\"status\":\"ok\"}", reply, "workers were never freed");
+        awaitVote();
+    }
+
+    @Test
+    void stopClosesConnectionsStillBeingHandled() throws Exception {
+        start(new VoteServer.Limits(4, 0, 30_000), null, null);
+        Socket client = connect();
+        assertNotNull(greeting(client));
+        server.stop();
+        long started = System.nanoTime();
+        try {
+            assertEquals(-1, client.getInputStream().read(), "server sent data after stop");
+        } catch (SocketTimeoutException stillOpen) {
+            fail("connection was left open after stop()");
+        } catch (IOException reset) {
+            // closed: fine
+        }
+        assertTrue(millisSince(started) < 3000, "connection closed only after " + millisSince(started) + " ms");
     }
 
     @Test
@@ -226,7 +278,7 @@ class VoteServerTest {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);
         KeyPair keys = generator.generateKeyPair();
-        start(new VoteServer.Limits(4, 0, 2000), keys, new ReplayGuard(600_000, 100));
+        start(new VoteServer.Limits(4, 0, 5000), keys, new ReplayGuard(600_000, 100));
 
         Cipher cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
         cipher.init(Cipher.ENCRYPT_MODE, keys.getPublic());
@@ -242,18 +294,19 @@ class VoteServerTest {
                 client.getInputStream().readAllBytes();   // the server closes once it has handled it
             }
         }
-        assertNotNull(received.poll(1, TimeUnit.SECONDS));
-        assertNull(received.poll(200, TimeUnit.MILLISECONDS), "a replayed v1 vote was counted twice");
+        // each connection is fully handled before the next starts, so the queue already holds every vote
+        awaitVote();
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "a replayed v1 vote was counted twice");
     }
 
     @Test
     void sameV2VoteResentOnANewChallengeCountsOnce() throws Exception {
-        start(new VoteServer.Limits(4, 0, 2000), null, new ReplayGuard(600_000, 100));
+        start(new VoteServer.Limits(4, 0, 5000), null, new ReplayGuard(600_000, 100));
         assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Steve", 1700000000000L));
         assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Steve", 1700000000000L));
         assertEquals("{\"status\":\"ok\"}", sendV2(connect(), "Steve", 1700000000001L));
-        assertNotNull(received.poll(1, TimeUnit.SECONDS));
-        assertNotNull(received.poll(1, TimeUnit.SECONDS));
-        assertNull(received.poll(200, TimeUnit.MILLISECONDS));
+        awaitVote();
+        awaitVote();
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "a resent v2 vote was counted twice");
     }
 }

@@ -264,7 +264,7 @@ public final class RoyalVotesPlugin extends JavaPlugin implements Listener {
                 config.getInt("max-connections", VoteServer.Limits.DEFAULT.workers()),
                 config.getInt("max-connections-per-ip", VoteServer.Limits.DEFAULT.maxPerAddress()),
                 config.getInt("connection-timeout-ms", VoteServer.Limits.DEFAULT.deadlineMillis()));
-        long window = Math.max(0, config.getLong("replay-window-minutes", 10)) * 60_000L;
+        long window = Math.max(0, config.getLong("replay-window-minutes", 2880)) * 60_000L;
         if (window == 0) {
             replays = null;
         } else if (replays == null || replays.windowMillis() != window) {

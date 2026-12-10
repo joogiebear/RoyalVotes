@@ -73,13 +73,16 @@ The vote port is reachable by anyone who can reach your server, so:
   others, and you can replace it without touching them. Keep `config.yml` and `rsa/private.key` out
   of anything you share (the key is created readable by the server's user only).
 - **Slow or idle connections cannot block votes.** Each connection has `listener.connection-timeout-ms`
-  (5000) in total to send its vote, one address may hold `listener.max-connections-per-ip` (2) at once,
+  (5000) in total to send its vote, one address may hold `listener.max-connections-per-ip` (6) at once,
   and once `listener.max-connections` (16) are busy new ones are closed instead of queued. Vote sites
-  send the whole vote at once, so the defaults do not affect them.
-- **Replayed votes are ignored.** A vote with the same site, player and timestamp as one received in
-  the last `listener.replay-window-minutes` (10) is dropped, so a captured v1 packet cannot be sent
-  again for a second reward, and a site resending a vote does not pay twice. v2 votes are also bound
-  to a one-time challenge per connection.
+  send the whole vote at once, so the defaults do not affect them. Set `max-connections-per-ip` to 0
+  if the server is behind a tunnel or TCP proxy (playit.gg, ngrok, Docker NAT), since every
+  connection then comes from one address.
+- **Replayed votes are ignored.** A vote with the same site, player and timestamp as one received
+  within the window, `listener.replay-window-minutes` (2880, i.e. 48 hours), is dropped, so a
+  captured v1 packet cannot be sent again for a second reward, and a site resending a vote does not
+  pay twice. Votes with no timestamp (blank or 0) are never treated as repeats. v2 votes are also
+  bound to a one-time challenge per connection.
 
 ## Commands
 
