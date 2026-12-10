@@ -138,6 +138,9 @@ public final class RoyalVotesPlugin extends JavaPlugin implements Listener {
             metrics.shutdown();
             metrics = null;
         }
+        if (votes != null) {
+            votes.requeueInFlight();
+        }
         if (store != null) {
             store.close();
         }

@@ -13,6 +13,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -23,7 +24,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -45,6 +49,7 @@ public final class VoteService {
 
     private ZoneId zone = ZoneId.systemDefault();
     private int maxQueued;
+    private final Set<QueuedBatch> inFlight = ConcurrentHashMap.newKeySet();
     private long expireMillis;
     private Reward voteReward = Reward.NONE;
     private final Map<String, Reward> serviceRewards = new LinkedHashMap<>();
@@ -158,23 +163,52 @@ public final class VoteService {
             deliver(player, pending);
             return Received.DELIVERED;
         }
-        // rewards are already paid; the short save timer keeps the window a crash could roll back small
         if (!store.enqueue(pending, maxQueued)) {
             plugin.getLogger().warning(username + " already has " + maxQueued + " votes queued;"
                     + " dropped one from " + service + ".");
             return Received.QUEUE_FULL;
         }
+        // written now rather than on the save timer, so a crash does not lose a vote that was just queued
+        store.saveIfDirty(true);
         return Received.QUEUED;
     }
 
+    /**
+     * Pay out what is queued for a player. The emptied queue is written to disk first and the rewards
+     * follow on the next tick, so a crash right after the payout cannot restore the queue and pay it a
+     * second time. A batch the player is no longer online for, or that the shutdown catches, goes back
+     * in the queue.
+     */
     public void deliverQueued(Player player) {
         List<PendingVote> votes = store.drain(player.getName());
         if (votes.isEmpty()) {
             return;
         }
+        UUID uuid = player.getUniqueId();
+        QueuedBatch batch = new QueuedBatch(votes);
+        inFlight.add(batch);
+        store.saveThen(() -> {
+            try {
+                Bukkit.getScheduler().runTask(plugin, () -> payBatch(uuid, batch));
+            } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+                // shutting down: requeueInFlight() puts the batch back before the final save
+            }
+        });
+    }
+
+    private void payBatch(UUID uuid, QueuedBatch batch) {
+        if (!batch.claim()) {
+            return;
+        }
+        inFlight.remove(batch);
+        Player player = Bukkit.getPlayer(uuid);
+        if (player == null || !player.isOnline()) {
+            store.requeue(batch.votes());
+            return;
+        }
         long cutoff = System.currentTimeMillis() - expireMillis;
         int delivered = 0;
-        for (PendingVote vote : votes) {
+        for (PendingVote vote : batch.votes()) {
             if (vote.receivedAt() >= cutoff) {
                 deliver(player, vote);
                 delivered++;
@@ -185,6 +219,34 @@ public final class VoteService {
             if (!message.isEmpty()) {
                 player.sendMessage(Text.chat(message));
             }
+        }
+    }
+
+    /** On disable, before the store closes: unpaid batches go back in the queue so the final save keeps them. */
+    public void requeueInFlight() {
+        for (QueuedBatch batch : List.copyOf(inFlight)) {
+            if (batch.claim()) {
+                store.requeue(batch.votes());
+            }
+        }
+        inFlight.clear();
+    }
+
+    private static final class QueuedBatch {
+        private final List<PendingVote> votes;
+        private final AtomicBoolean claimed = new AtomicBoolean();
+
+        QueuedBatch(List<PendingVote> votes) {
+            this.votes = votes;
+        }
+
+        List<PendingVote> votes() {
+            return votes;
+        }
+
+        // paid or put back exactly once, whichever gets there first
+        boolean claim() {
+            return claimed.compareAndSet(false, true);
         }
     }
 

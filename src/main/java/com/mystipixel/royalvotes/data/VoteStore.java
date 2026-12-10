@@ -196,6 +196,16 @@ public final class VoteStore {
         return votes;
     }
 
+    /** Put drained votes back, for a batch that could not be paid. Ignores the per-player cap. */
+    public void requeue(List<PendingVote> votes) {
+        for (PendingVote vote : votes) {
+            pending.computeIfAbsent(vote.username().toLowerCase(Locale.ROOT), name -> new ArrayList<>()).add(vote);
+        }
+        if (!votes.isEmpty()) {
+            markDirty();
+        }
+    }
+
     public int pendingCount(String username) {
         List<PendingVote> votes = pending.get(username.toLowerCase(Locale.ROOT));
         return votes == null ? 0 : votes.size();
@@ -250,6 +260,28 @@ public final class VoteStore {
             }
         }
         write(serialise(snapshot), sequence);
+    }
+
+    /**
+     * Save now, and run {@code afterWrite} on the writer thread once the file is on disk. Used before
+     * paying queued votes, so a crash after the payout cannot bring the queue back and pay it twice.
+     * When the writer is already shut down this writes here and runs {@code afterWrite} straight away.
+     */
+    public void saveThen(Runnable afterWrite) {
+        dirty = false;
+        Snapshot snapshot = snapshot();
+        long sequence = ++saveSequence;
+        try {
+            writer.execute(() -> {
+                write(serialise(snapshot), sequence);
+                afterWrite.run();
+            });
+            return;
+        } catch (RejectedExecutionException closed) {
+            // fall through
+        }
+        write(serialise(snapshot), sequence);
+        afterWrite.run();
     }
 
     /** Finish queued writes, then write whatever is still dirty on this thread. Call on disable. */
