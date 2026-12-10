@@ -124,13 +124,25 @@ public final class VoteService {
         partyBroadcast = config.getString("party.broadcast", "");
     }
 
+    /** What {@link #receive} did with a vote. */
+    public enum Received {
+        /** paid to the player, who is online */
+        DELIVERED,
+        /** stored until the player joins */
+        QUEUED,
+        /** ignored: the player already has offline.max-per-player votes waiting */
+        QUEUE_FULL,
+        /** ignored: not a name a Java or Bedrock player can have */
+        INVALID_USERNAME
+    }
+
     /** Entry point for every vote, real or {@code /royalvotes fakevote}. */
-    public void receive(Vote vote) {
+    public Received receive(Vote vote) {
         String username = vote.getUsername() == null ? "" : vote.getUsername().trim();
         if (!USERNAME.matcher(username).matches()) {
             plugin.getLogger().warning("Ignored a vote from " + vote.getServiceName()
                     + " for an impossible username (" + username.length() + " characters).");
-            return;
+            return Received.INVALID_USERNAME;
         }
         String service = sanitiseService(vote.getServiceName());
         if (plugin.debug()) {
@@ -144,11 +156,15 @@ public final class VoteService {
         Player player = Bukkit.getPlayerExact(username);
         if (player != null) {
             deliver(player, pending);
-        } else if (!store.enqueue(pending, maxQueued)) {
-            plugin.getLogger().warning(username + " already has " + maxQueued + " votes queued;"
-                    + " dropped one from " + service + ".");
+            return Received.DELIVERED;
         }
         // rewards are already paid; the short save timer keeps the window a crash could roll back small
+        if (!store.enqueue(pending, maxQueued)) {
+            plugin.getLogger().warning(username + " already has " + maxQueued + " votes queued;"
+                    + " dropped one from " + service + ".");
+            return Received.QUEUE_FULL;
+        }
+        return Received.QUEUED;
     }
 
     public void deliverQueued(Player player) {
@@ -277,6 +293,10 @@ public final class VoteService {
 
     public int partyRequired() {
         return partyRequired;
+    }
+
+    public int maxQueued() {
+        return maxQueued;
     }
 
     public int rewardCount() {

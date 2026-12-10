@@ -197,6 +197,8 @@ messages:
       usage: "&cUsage: /%label% fakevote <player> [service]"
       sent: "&aSent a test vote for &f%player%&a via &f%service%&a."
       sent-queued: "&aSent a test vote for &f%player%&a via &f%service%&a. &7They are offline, so it is queued."
+      queue-full: "&cTest vote for &f%player%&c via &f%service%&c was dropped: they already have &f%max%&c votes queued (offline.max-per-player)."
+      invalid-username: "&cTest vote ignored: &f%player%&c is not a valid player name."
     stats:
       usage: "&cUsage: /%label% stats <player>"
       none: "&f%player% &7has no delivered votes. Queued: &f%queued%"

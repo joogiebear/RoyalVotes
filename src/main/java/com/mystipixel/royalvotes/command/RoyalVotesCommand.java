@@ -1,6 +1,7 @@
 package com.mystipixel.royalvotes.command;
 
 import com.mystipixel.royalvotes.RoyalVotesPlugin;
+import com.mystipixel.royalvotes.VoteService;
 import com.mystipixel.royalvotes.data.PlayerStats;
 import com.mystipixel.royalvotes.util.Text;
 import com.vexsoftware.votifier.model.Vote;
@@ -51,12 +52,15 @@ public final class RoyalVotesCommand implements CommandExecutor, TabCompleter {
                 }
                 // same path as a real vote: exercises the queue, rewards and VotifierEvent (battlepass tasks)
                 String service = args.length > 2 ? args[2] : "fakevote";
-                plugin.votes().receive(new Vote(service, args[1], "127.0.0.1",
+                VoteService.Received result = plugin.votes().receive(new Vote(service, args[1], "127.0.0.1",
                         String.valueOf(System.currentTimeMillis() / 1000)));
-                boolean offline = Bukkit.getPlayerExact(args[1]) == null;
-                say(sender, offline
-                        ? plugin.message("admin.fakevote.sent-queued", "player", args[1], "service", service)
-                        : plugin.message("admin.fakevote.sent", "player", args[1], "service", service));
+                say(sender, switch (result) {
+                    case DELIVERED -> plugin.message("admin.fakevote.sent", "player", args[1], "service", service);
+                    case QUEUED -> plugin.message("admin.fakevote.sent-queued", "player", args[1], "service", service);
+                    case QUEUE_FULL -> plugin.message("admin.fakevote.queue-full", "player", args[1],
+                            "service", service, "max", String.valueOf(plugin.votes().maxQueued()));
+                    case INVALID_USERNAME -> plugin.message("admin.fakevote.invalid-username", "player", args[1]);
+                });
             }
             case "stats" -> {
                 if (args.length < 2) {
