@@ -60,6 +60,27 @@ still gets battlepass progress — with plain Votifier that vote is silently los
 If a site's test vote does not arrive, set `settings.debug: true`; every rejected connection is
 logged with the reason (wrong key, wrong token, unknown service).
 
+## Securing the listener
+
+The vote port is reachable by anyone who can reach your server, so:
+
+- **Only expose it if you need it.** `listener.host: 0.0.0.0` (the default) listens on every
+  interface, which internet vote sites need. If votes only reach you from the same machine (a proxy,
+  a local test), set `listener.host: 127.0.0.1`. Otherwise let your firewall pass only this port, and
+  close it again, or set `listener.enabled: false`, if you stop using vote sites.
+- **Give each v2 site its own token.** Add a line per site under `listener.tokens`, keyed by the
+  service name the site sends. Then a token leaked by one site cannot be used to fake votes from the
+  others, and you can replace it without touching them. Keep `config.yml` and `rsa/private.key` out
+  of anything you share (the key is created readable by the server's user only).
+- **Slow or idle connections cannot block votes.** Each connection has `listener.connection-timeout-ms`
+  (5000) in total to send its vote, one address may hold `listener.max-connections-per-ip` (2) at once,
+  and once `listener.max-connections` (16) are busy new ones are closed instead of queued. Vote sites
+  send the whole vote at once, so the defaults do not affect them.
+- **Replayed votes are ignored.** A vote with the same site, player and timestamp as one received in
+  the last `listener.replay-window-minutes` (10) is dropped, so a captured v1 packet cannot be sent
+  again for a second reward, and a site resending a vote does not pay twice. v2 votes are also bound
+  to a one-time challenge per connection.
+
 ## Commands
 
 | Command | Permission | |

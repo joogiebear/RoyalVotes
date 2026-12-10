@@ -41,7 +41,10 @@ listener:
   # paste into the site is plugins/RoyalVotes/rsa/public.key (created on first run).
   v1-enabled: true
   # Tokens for the newer v2 protocol. "default" is generated on first run and
-  # works for every site; add a line per site only if you want separate tokens:
+  # works for every site. Giving each site its own token is safer: a site that
+  # leaks its token can then only fake votes from that site, and you can change
+  # that one token without touching the others. The key is the service name the
+  # site sends (turn on debug and vote once to see it):
   #   PlanetMinecraft.com: "some-other-token"
   tokens:
     default: ""
